@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 type Rarity = "common" | "rare" | "ultra" | "legendary";
 
@@ -16,12 +16,17 @@ function getRarity(n: number): Rarity {
   return "legendary";
 }
 
+// Individual exponential decay weights: weight(n) = exp(-0.18 * (n-1))
+const RAW_WEIGHTS = Array.from({ length: 25 }, (_, i) => Math.exp(-0.18 * i));
+const TOTAL_WEIGHT = RAW_WEIGHTS.reduce((s, w) => s + w, 0);
+const PROBS = RAW_WEIGHTS.map((w) => w / TOTAL_WEIGHT);
+
 function rollNumber(): number {
-  const rand = Math.random() * 325;
+  const rand = Math.random();
   let cumulative = 0;
-  for (let n = 1; n <= 25; n++) {
-    cumulative += 26 - n;
-    if (rand < cumulative) return n;
+  for (let i = 0; i < 25; i++) {
+    cumulative += PROBS[i];
+    if (rand < cumulative) return i + 1;
   }
   return 25;
 }
@@ -54,44 +59,60 @@ const RARITY_SWATCH_CLASSES: Record<Rarity, string> = {
   legendary: "bg-yellow-500",
 };
 
-const RARITY_ODDS = [
-  {
-    rarity: "common" as Rarity,
-    label: "Common",
-    range: "1 \u2013 10",
-    pct: "76.9%",
-  },
-  {
-    rarity: "rare" as Rarity,
-    label: "Rare",
-    range: "11 \u2013 18",
-    pct: "19.7%",
-  },
-  {
-    rarity: "ultra" as Rarity,
-    label: "Ultra-Rare",
-    range: "19 \u2013 24",
-    pct: "3.1%",
-  },
-  {
-    rarity: "legendary" as Rarity,
-    label: "Legendary",
-    range: "25",
-    pct: "0.3%",
-  },
-];
+// Pre-compute individual odds table
+const NUMBER_ODDS = Array.from({ length: 25 }, (_, i) => ({
+  n: i + 1,
+  rarity: getRarity(i + 1),
+  pct: `${(PROBS[i] * 100).toFixed(2)}%`,
+}));
 
 export default function App() {
   const [result, setResult] = useState<RollResult | null>(null);
   const [rollCount, setRollCount] = useState(0);
+  const [isSpinning, setIsSpinning] = useState(false);
+  const [displayNumber, setDisplayNumber] = useState<number | null>(null);
+  const spinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSpinningRef = useRef(false);
 
   const handleRoll = useCallback(() => {
-    const n = rollNumber();
-    setResult({ number: n, rarity: getRarity(n), key: Date.now() });
-    setRollCount((c) => c + 1);
+    if (isSpinningRef.current) return;
+    isSpinningRef.current = true;
+    const finalNumber = rollNumber();
+    setIsSpinning(true);
+    setResult(null);
+
+    const totalDuration = 1500;
+    const startTime = Date.now();
+
+    const tick = () => {
+      const elapsed = Date.now() - startTime;
+      if (elapsed >= totalDuration) {
+        if (spinTimerRef.current) {
+          clearTimeout(spinTimerRef.current);
+          spinTimerRef.current = null;
+        }
+        isSpinningRef.current = false;
+        setIsSpinning(false);
+        setDisplayNumber(null);
+        setResult({
+          number: finalNumber,
+          rarity: getRarity(finalNumber),
+          key: Date.now(),
+        });
+        setRollCount((c) => c + 1);
+        return;
+      }
+      const progress = elapsed / totalDuration;
+      const interval = 60 + progress * progress * 220;
+      setDisplayNumber(Math.floor(Math.random() * 25) + 1);
+      spinTimerRef.current = setTimeout(tick, interval);
+    };
+
+    spinTimerRef.current = setTimeout(tick, 60);
   }, []);
 
   const isLegendary = result?.rarity === "legendary";
+  const spinRarity = displayNumber ? getRarity(displayNumber) : null;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -121,10 +142,11 @@ export default function App() {
           <button
             type="button"
             onClick={handleRoll}
-            className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-bold text-white bg-gradient-to-r from-blue-400 to-blue-600 shadow-btn hover:shadow-lg hover:scale-105 transition-all"
+            disabled={isSpinning}
+            className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-bold text-white bg-gradient-to-r from-blue-400 to-blue-600 shadow-btn hover:shadow-lg hover:scale-105 transition-all disabled:opacity-60 disabled:cursor-not-allowed disabled:scale-100"
             data-ocid="nav.primary_button"
           >
-            Start Rolling
+            {isSpinning ? "Rolling..." : "Start Rolling"}
           </button>
         </nav>
       </header>
@@ -146,7 +168,23 @@ export default function App() {
               {/* Number display */}
               <div className="relative h-36 flex items-center justify-center">
                 <AnimatePresence mode="wait">
-                  {result ? (
+                  {isSpinning && displayNumber ? (
+                    <motion.div
+                      key={`spin-${displayNumber}-${Math.random()}`}
+                      initial={{ opacity: 0.6, scale: 0.85 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.05 }}
+                      className={`text-[96px] font-black leading-none select-none ${
+                        spinRarity
+                          ? RARITY_TEXT_CLASSES[spinRarity]
+                          : "text-border"
+                      }`}
+                      data-ocid="game.panel"
+                    >
+                      {displayNumber}
+                    </motion.div>
+                  ) : result ? (
                     <motion.div
                       key={result.key}
                       initial={{ opacity: 0, scale: 0.5, y: -20 }}
@@ -182,7 +220,7 @@ export default function App() {
               {/* Rarity badge */}
               <div className="h-8 flex items-center justify-center">
                 <AnimatePresence mode="wait">
-                  {result && (
+                  {result && !isSpinning && (
                     <motion.span
                       key={`badge-${result.key}`}
                       initial={{ opacity: 0, scale: 0.8 }}
@@ -205,13 +243,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleRoll}
-                className="w-full max-w-xs py-4 px-8 rounded-full text-lg font-bold text-white bg-gradient-to-r from-blue-400 to-blue-600 shadow-btn hover:shadow-lg hover:scale-105 active:scale-95 transition-all duration-150 select-none"
+                disabled={isSpinning}
+                className="w-full max-w-xs py-4 px-8 rounded-full text-lg font-bold text-white bg-gradient-to-r from-blue-400 to-blue-600 shadow-btn hover:shadow-lg hover:scale-105 active:scale-95 transition-all duration-150 select-none disabled:opacity-70 disabled:cursor-not-allowed disabled:scale-100"
                 data-ocid="game.primary_button"
               >
-                Roll Now!
+                {isSpinning ? "Rolling..." : "Roll Now!"}
               </button>
 
-              {rollCount > 0 && (
+              {rollCount > 0 && !isSpinning && (
                 <p className="text-xs text-muted-foreground">
                   Total rolls:{" "}
                   <span className="font-semibold text-foreground">
@@ -248,13 +287,13 @@ export default function App() {
                   },
                   {
                     step: "2",
-                    title: "Get a number 1\u201325",
-                    desc: "A random number is generated using weighted probability.",
+                    title: "Watch the spin",
+                    desc: "Numbers cycle rapidly before landing on your result.",
                   },
                   {
                     step: "3",
                     title: "Higher = Rarer",
-                    desc: "Low numbers are common. Getting 25 is extremely rare!",
+                    desc: "Each number has its own unique probability. Getting 25 is extremely rare!",
                   },
                 ].map(({ step, title, desc }) => (
                   <div key={step} className="flex items-start gap-4">
@@ -272,7 +311,7 @@ export default function App() {
               </div>
             </motion.div>
 
-            {/* Rarity Odds */}
+            {/* Rarity Odds - individual per number */}
             <motion.div
               id="rarity"
               initial={{ opacity: 0, y: 24 }}
@@ -282,36 +321,52 @@ export default function App() {
               className="bg-white rounded-2xl shadow-card p-8"
               data-ocid="rarity.card"
             >
-              <h2 className="text-xl font-black mb-6 text-foreground">
+              <h2 className="text-xl font-black mb-4 text-foreground">
                 Rarity Odds
               </h2>
-              <div className="flex flex-col gap-4">
-                {RARITY_ODDS.map(({ rarity, label, range, pct }) => (
-                  <div key={rarity} className="flex items-center gap-4">
-                    <div
-                      className={`w-4 h-4 rounded-full flex-shrink-0 ${RARITY_SWATCH_CLASSES[rarity]}`}
-                    />
-                    <div className="flex-1">
-                      <div className="flex justify-between items-baseline">
-                        <span className="font-bold text-foreground">
-                          {label}
-                        </span>
-                        <span
-                          className={`text-sm font-bold ${RARITY_TEXT_CLASSES[rarity]}`}
+              <div className="overflow-y-auto max-h-72 pr-1">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-xs font-bold uppercase tracking-wider text-muted-foreground border-b border-border">
+                      <th className="text-left pb-2">#</th>
+                      <th className="text-left pb-2">Rarity</th>
+                      <th className="text-right pb-2">Chance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {NUMBER_ODDS.map(({ n, rarity, pct }) => (
+                      <tr
+                        key={n}
+                        className="border-b border-border/50 last:border-0"
+                      >
+                        <td className="py-1.5">
+                          <span
+                            className={`font-black ${RARITY_TEXT_CLASSES[rarity]}`}
+                          >
+                            {n}
+                          </span>
+                        </td>
+                        <td className="py-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${RARITY_SWATCH_CLASSES[rarity]}`}
+                            />
+                            {RARITY_LABELS[rarity]}
+                          </span>
+                        </td>
+                        <td
+                          className={`py-1.5 text-right font-bold ${RARITY_TEXT_CLASSES[rarity]}`}
                         >
                           {pct}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Numbers {range}
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <p className="mt-6 text-xs text-muted-foreground border-t border-border pt-4">
-                Probabilities based on inverse weighting: weight(N) = 26 \u2212
-                N, total weight = 325.
+              <p className="mt-4 text-xs text-muted-foreground border-t border-border pt-4">
+                Probabilities follow an exponential decay curve: weight(n) =
+                e⁻⁰·¹⁸ⁿ.
               </p>
             </motion.div>
           </div>
